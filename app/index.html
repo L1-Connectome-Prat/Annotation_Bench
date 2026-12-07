@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annotation Bench</title>
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="stylesheet" href="css/app.css">
+<script>
+    window.pageErrors = [];
+    addEventListener("error", function (e) { pageErrors.push(e.message); });
+    addEventListener("unhandledrejection", function (e) { pageErrors.push(String(e.reason)); });
+    (function () {
+        var saved = localStorage.getItem("ab:theme");
+        var dark  = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        var cols = localStorage.getItem("ab:columns");
+        if (cols) {
+            cols = JSON.parse(cols);
+            document.documentElement.style.setProperty("--left-w",  cols[0] + "px");
+            document.documentElement.style.setProperty("--right-w", cols[1] + "px");
+        }
+    })();
+</script>
+<script type="importmap">
+{
+    "imports": {
+        "three"            : "./vendor/three/three.module.min.js",
+        "hyparquet"        : "./vendor/hyparquet/index.js",
+        "hyparquet/src/"   : "./vendor/hyparquet/",
+        "hyparquet-writer" : "./vendor/hyparquet-writer/index.js"
+    }
+}
+</script>
+</head>
+<body class="blank">
+
+<header class="topbar">
+    <div class="brand">
+        <img src="assets/L1_Logo_128.png" alt="" width="28" height="28">
+        <span>Annotation Bench</span>
+    </div>
+
+    <div class="dataset-picker">
+        <select id="dataset-select" hidden title="Datasets in the Data folder"></select>
+        <button id="open-btn" class="btn">Import NBLAST…</button>
+        <div id="dataset-info" class="dataset-info"></div>
+    </div>
+
+    <div class="spacer"></div>
+
+    <span id="save-state" class="save-state"></span>
+    <button id="undo-btn" class="btn icon" title="Undo (Ctrl+Z)" disabled>
+        <svg viewBox="0 0 20 20"><path d="M7 5 3 9l4 4M3.5 9H12a5 5 0 0 1 0 10h-2"/></svg>
+    </button>
+    <button id="redo-btn" class="btn icon" title="Redo (Ctrl+Shift+Z)" disabled>
+        <svg viewBox="0 0 20 20"><path d="m13 5 4 4-4 4M16.5 9H8a5 5 0 0 0 0 10h2"/></svg>
+    </button>
+    <button id="import-btn" class="btn" disabled title="Annotations from a table (bodyId + columns) or an annotation file">Import annotations</button>
+    <div class="menu">
+        <button id="export-btn" class="btn primary" disabled>Export</button>
+        <div id="export-menu" class="menu-list" hidden>
+            <button data-export="csv">Table · CSV <small>bodyId + one column per meta-annotation</small></button>
+            <button data-export="parquet">Table · Parquet</button>
+            <button data-export="json">Annotation file · JSON <small>everything, colours included; import it to carry on</small></button>
+            <hr>
+            <button data-export="svg">Dendrogram · SVG <small>the annotated tree as it is shown, for editing in Illustrator or Inkscape</small></button>
+            <button data-export="pdf">Dendrogram · PDF</button>
+        </div>
+    </div>
+    <button id="help-btn" class="btn icon" title="How to use">
+        <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 7.6a2.3 2.3 0 1 1 3.3 2.1c-.7.4-1.1.9-1.1 1.6v.4M10 14.4v.1"/></svg>
+    </button>
+    <button id="theme-btn" class="btn icon" title="Light / dark">
+        <svg class="sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 1.5v2M10 16.5v2M1.5 10h2M16.5 10h2M4 4l1.4 1.4M14.6 14.6 16 16M4 16l1.4-1.4M14.6 5.4 16 4"/></svg>
+        <svg class="moon" viewBox="0 0 20 20"><path d="M16.5 12.5A7 7 0 0 1 7.5 3.5a7 7 0 1 0 9 9Z"/></svg>
+    </button>
+</header>
+
+<main class="layout" id="layout">
+
+    <aside class="sidebar">
+        <section class="panel">
+            <div class="panel-head">
+                <h3>Tree</h3>
+                <button id="tree-reset" class="btn small ghost" title="Back to the settings stored with this NBLAST">Reset</button>
+            </div>
+            <label class="row">
+                <span>Symmetry</span>
+                <select id="opt-symmetry"></select>
+            </label>
+            <label class="row" id="row-combine">
+                <span>NxR / NxL</span>
+                <select id="opt-combine"></select>
+            </label>
+            <label class="row">
+                <span>Linkage</span>
+                <select id="opt-linkage"></select>
+            </label>
+            <label class="row">
+                <span>Leaf order</span>
+                <select id="opt-order"></select>
+            </label>
+            <label class="row">
+                <span>Group by</span>
+                <select id="opt-group"></select>
+            </label>
+            <label class="row" id="row-group-distance" hidden>
+                <span>Group distance</span>
+                <select id="opt-group-distance"></select>
+            </label>
+            <p id="cluster-note" class="note"></p>
+        </section>
+
+        <section class="panel">
+            <h3>Meta-annotations</h3>
+            <form id="new-field-form" class="inline-form">
+                <input id="new-field-input" type="text" placeholder="New meta-annotation, Enter" autocomplete="off" disabled>
+            </form>
+            <div id="fields" class="list"></div>
+        </section>
+
+        <section class="panel grow">
+            <div class="panel-head">
+                <h3 id="values-title">Annotations</h3>
+            </div>
+            <form id="new-value-form" class="inline-form">
+                <input id="new-value-input" type="text" placeholder="New annotation, Enter labels the selection" autocomplete="off" disabled>
+            </form>
+            <div id="values" class="list"></div>
+        </section>
+
+        <section class="panel">
+            <h3>Leaves</h3>
+            <label class="row">
+                <span>Label</span>
+                <select id="opt-label"></select>
+            </label>
+            <div id="columns" class="list"></div>
+        </section>
+    </aside>
+
+    <section class="center">
+        <div class="toolbar">
+            <div class="search">
+                <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
+                <input id="search" type="search" placeholder="Find id or annotation  ( / )" autocomplete="off">
+                <span id="search-count" class="muted"></span>
+            </div>
+            <span id="selection-chip" class="chip" hidden></span>
+            <div class="spacer"></div>
+            <div class="xrange" title="Distance shown: leaf side to root side. Shift + scroll on the tree zooms; double-click the axis resets.">
+                <span class="muted">Distance</span>
+                <input id="xlim-lo" type="number" step="0.05" min="0" placeholder="0">
+                <span class="muted">–</span>
+                <input id="xlim-hi" type="number" step="0.05" min="0" placeholder="max">
+                <button id="xlim-trim" class="btn small ghost" title="Start the axis just before the first merge">Trim</button>
+                <button id="xlim-reset" class="btn small ghost" title="Whole tree">All</button>
+            </div>
+            <span class="divider"></span>
+            <label class="toggle" title="Write the annotations on the branches they cover">
+                <span>Labels</span>
+                <select id="arm-labels" class="small">
+                    <option value="off">Off</option>
+                    <option value="active">Selected level</option>
+                    <option value="all">All shown levels</option>
+                </select>
+            </label>
+            <button id="cut-btn" class="btn small" title="Drag across the tree to cut it at a height">Cut</button>
+            <span id="cut-info" class="muted" hidden></span>
+            <button id="cut-save-btn" class="btn small" hidden>Save as meta-annotation</button>
+            <span class="divider"></span>
+            <label class="zoom" title="Row height (Ctrl + scroll on the tree)">
+                <svg viewBox="0 0 20 20"><path d="M4 6h12M4 10h12M4 14h12"/></svg>
+                <input id="row-height" type="range" min="3" max="32" value="14">
+            </label>
+            <button id="fit-btn" class="btn small ghost" title="Fit all rows">Fit</button>
+        </div>
+        <div id="tree" class="tree-scroller"></div>
+
+        <div id="empty" class="empty">
+            <div class="empty-card">
+                <img src="assets/L1_Logo_128.png" alt="" width="72" height="72">
+                <h2>Import your NBLAST</h2>
+                <p>Choose your NBLAST scores (.h5, .csv or .parquet), on their own or together with the skeletons
+                   (.swc files named by bodyId). You can also drop files or whole folders anywhere on this page.</p>
+                <div class="empty-actions">
+                    <button id="empty-import" class="btn primary large">Import NBLAST…</button>
+                </div>
+                <p class="muted small"><a href="#" id="empty-help">Formats and help</a><span id="empty-example" hidden> · <a href="#" id="empty-example-link">Try an example (DALcl1/2v)</a></span></p>
+            </div>
+        </div>
+    </section>
+
+    <aside class="right">
+        <div class="viewer-head">
+            <h3>Skeletons</h3>
+            <div class="spacer"></div>
+            <div class="segmented" id="view-buttons">
+                <button data-view="front" class="on" title="Anterior view">Front</button>
+                <button data-view="top" title="Dorsal view">Top</button>
+                <button data-view="side" title="Lateral view">Side</button>
+            </div>
+            <label class="toggle" title="Hide neurons that are not selected">
+                <input id="only-selected" type="checkbox"> <span>Selected only</span>
+            </label>
+        </div>
+        <div id="viewer" class="viewer">
+            <div id="viewer-empty" class="viewer-empty">
+                <span>No skeletons loaded</span>
+                <span class="muted">SWC files named by bodyId; subfolders are searched too.</span>
+                <button id="skeleton-btn" class="btn small" disabled>Add skeleton folder…</button>
+            </div>
+            <div id="space-tag" class="space-tag" hidden></div>
+        </div>
+        <div class="mesh-bar">
+            <span class="muted">Neuropil</span>
+            <div id="mesh-list" class="mesh-list"></div>
+            <div class="spacer"></div>
+            <input id="mesh-opacity" type="range" min="0" max="0.6" step="0.02" value="0.12" title="Opacity">
+            <button id="mesh-add" class="btn small ghost" title="Add a mesh: .bin (float32 vertices + uint32 faces), .stl, .obj or .ply">+ Mesh</button>
+        </div>
+        <div id="details" class="details"></div>
+    </aside>
+
+</main>
+
+<div id="arm-pop" class="arm-pop" hidden>
+    <div class="arm-pop-head">
+        <b id="arm-pop-title"></b>
+        <span id="arm-pop-sub" class="muted"></span>
+    </div>
+    <form id="arm-pop-form">
+        <input id="arm-pop-field" type="text" placeholder="Meta-annotation (e.g. your own name for this level)" autocomplete="off" hidden>
+        <input id="arm-pop-input" type="text" placeholder="Type a new annotation or pick one, Enter" autocomplete="off">
+    </form>
+    <div id="arm-pop-chips" class="chips"></div>
+    <div class="arm-pop-foot">
+        <button id="arm-pop-clear" class="btn small ghost">Remove annotation</button>
+        <span class="muted">Esc to close</span>
+    </div>
+</div>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<div id="drop" class="drop" hidden><div>Drop to open</div></div>
+<input id="file-input" type="file" multiple hidden>
+<input id="folder-input" type="file" webkitdirectory multiple hidden>
+
+<dialog id="import-dialog" class="dialog">
+    <form method="dialog">
+        <h2>Import annotations</h2>
+        <p id="import-summary" class="muted"></p>
+        <table class="import-table">
+            <thead><tr><th></th><th>Column</th><th>Import as meta-annotation</th><th>If it exists</th><th>Annotations</th></tr></thead>
+            <tbody id="import-rows"></tbody>
+        </table>
+        <div class="dialog-actions">
+            <button value="cancel" class="btn">Cancel</button>
+            <button value="ok" class="btn primary" id="import-ok">Import</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="leave-dialog" class="dialog leave">
+    <form method="dialog">
+        <h2>Export your annotations first?</h2>
+        <p class="muted">The annotations on this NBLAST have not been exported. The page does not keep them: once another
+           NBLAST opens they are gone.</p>
+        <div class="dialog-actions">
+            <button value="cancel" class="btn">Cancel</button>
+            <button value="discard" class="btn">Discard</button>
+            <button value="export" class="btn primary">Export (JSON) and continue</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="help-dialog" class="dialog help">
+    <form method="dialog">
+        <div class="help-head">
+            <img src="assets/L1_Logo_128.png" alt="" width="40" height="40">
+            <div>
+                <h2>Annotation Bench</h2>
+                <p class="muted">Build a morphology dendrogram from NBLAST scores, then name its branches.<span id="help-example" hidden>
+                   · <a href="#" id="help-example-link">Try the example (DALcl1/2v)</a></span></p>
+            </div>
+        </div>
+
+        <div class="help-body">
+            <section>
+                <h3>1 · Load</h3>
+                <table class="help-table">
+                    <tr><td><b>NBLAST</b></td>
+                        <td>A square matrix of scores, one row and one column per neuron (bodyId), as CSV, parquet or h5.
+                            Rows of <code>query, target, score</code> work too. Extra text columns, such as
+                            <code>hemisphere</code>, are kept and can be shown beside the leaves.</td></tr>
+                    <tr><td><b>Scores</b></td>
+                        <td>Normalized scores (1 on the diagonal) are used as they are; raw scores are divided by each
+                            neuron's self-score; a matrix with 0 on the diagonal is read as distances.
+                            A one-way NBLAST is fine: it is made symmetric here.</td></tr>
+                    <tr><td><b>Mirrored</b></td>
+                        <td>An Annotation Bench h5 can hold two NBLASTs, NxR (Right + mirrored Left) and NxL (Left +
+                            mirrored Right), as in the L1 typing; typing <code>Linkage/*.h5</code> files open too.</td></tr>
+                    <tr><td><b>Skeletons</b></td>
+                        <td>SWC files named <code>&lt;bodyId&gt;.swc</code>, picked with the NBLAST or added later
+                            (a whole folder at once). Coordinates in nm are shown in µm.</td></tr>
+                    <tr><td><b>Neuropil</b></td>
+                        <td><b>+ Mesh</b> under the 3D view: <code>.stl</code>, <code>.obj</code>, <code>.ply</code> or the
+                            L1 atlas <code>.bin</code>. Its units are matched to the skeletons. None is shown unless you
+                            add one (the example brings its own), and it goes when another NBLAST opens.</td></tr>
+                </table>
+            </section>
+
+            <section>
+                <h3>2 · Build the tree</h3>
+                <p>The distance between two neurons is <b>1 − score</b>; the tree is rebuilt as soon as an option changes.</p>
+                <dl>
+                    <dt>Symmetry</dt>
+                    <dd>NBLAST A→B differs from B→A. <b>Min</b> keeps the weaker direction, so both neurons must
+                        resemble each other (the L1 typing choice); <b>Mean</b>, <b>Max</b> and <b>Geometric mean</b>
+                        are more forgiving: a small neuron that fits inside a large one can then pull branches together.</dd>
+                    <dt>NxR / NxL</dt>
+                    <dd>Mirrored files only: average the two distances (the typing choice) or use one of them.</dd>
+                    <dt>Linkage</dt>
+                    <dd><b>Ward</b> (the typing choice) makes compact clusters; average, complete, single and weighted are the
+                        usual alternatives.</dd>
+                    <dt>Leaf order</dt>
+                    <dd>Only the drawing: <b>closer branch first</b> matches the typing figures.</dd>
+                    <dt>Group by</dt>
+                    <dd>Turns every annotation of a meta-annotation into one leaf, so the next level can be annotated on top.
+                        <b>Group distance</b> sets how two groups are compared.</dd>
+                    <dt>Distance axis</dt>
+                    <dd>Type the range in the toolbar, <b>Trim</b> to start just before the first merge, or Shift + scroll on
+                        the tree. Double-click the axis to see all of it.</dd>
+                    <dt>Cut</dt>
+                    <dd>Drag across the tree to cut it at a height, then save the clusters as a meta-annotation. A dotted
+                        line marks the cut stored with the file, if it has one.</dd>
+                </dl>
+            </section>
+
+            <section>
+                <h3>3 · Annotate</h3>
+                <p>A <b>meta-annotation</b> is one column of names, for example <code>prat_cluster</code>,
+                   <code>volker_cluster</code> or <code>tract</code>. Make as many as you like; each person can keep
+                   their own beside the others. Its <b>annotations</b> are the names given to branches.</p>
+                <ul>
+                    <li><b>Select</b>: click a branch (everything under it), drag over rows, search with <kbd>/</kbd>.
+                        Shift adds to the selection.</li>
+                    <li><b>Name a branch</b>: double-click it, type the annotation (or pick one) and press Enter. Or select,
+                        then press <kbd>1</kbd>–<kbd>9</kbd>, click an annotation, or type a new one in the panel.</li>
+                    <li><b>Edit</b>: the pencil beside a meta-annotation or an annotation renames it (renaming an
+                        annotation to one that exists merges the two); click a swatch to recolour, the arrow to reorder.
+                        <kbd>Delete</kbd> removes the annotation from the selection, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes.</li>
+                    <li><b>Branch labels</b> (toolbar): the selected level only, or <b>all shown levels</b> at once, each
+                        written on the highest branch it covers. Hide a meta-annotation's strip (eye) to leave it out;
+                        the arrow sets which comes first where two levels share a branch.</li>
+                    <li>Branches are coloured by the selected meta-annotation where everything under them agrees; the 3D
+                        view follows the selection and the branch under the mouse.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h3>4 · Save and share</h3>
+                <ul>
+                    <li><b>Nothing is kept by the page.</b> Your annotations leave only through <b>Export</b>; the top bar
+                        shows "Not exported" until they have. Opening another NBLAST or closing the tab asks first.</li>
+                    <li><b>To carry on later</b>, export the annotation file (JSON), then open the same NBLAST and import it.</li>
+                    <li><b>Export</b> a table, one row per bodyId and one column per meta-annotation (CSV or parquet), or the
+                        annotation file (JSON) that also keeps colours and order.</li>
+                    <li><b>Export the dendrogram</b> as SVG or PDF: the tree as shown (distance range, colours, branch
+                        labels, strips) with every row and a legend, ready to edit in Illustrator or Inkscape.</li>
+                    <li><b>Import annotations</b> takes any of these back, or any table with a bodyId column, as new
+                        meta-annotations or into existing ones.</li>
+                    <li>Files are read in this browser and never uploaded anywhere.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h3>Keys</h3>
+                <div class="keys">
+                    <span><kbd>1</kbd>–<kbd>9</kbd> annotate selection</span>
+                    <span><kbd>Delete</kbd> remove</span>
+                    <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> undo</span>
+                    <span><kbd>Ctrl</kbd>+<kbd>A</kbd> select all</span>
+                    <span><kbd>/</kbd> find</span>
+                    <span><kbd>n</kbd> new annotation</span>
+                    <span><kbd>Esc</kbd> clear selection</span>
+                    <span><kbd>Shift</kbd>+scroll distance zoom</span>
+                    <span><kbd>Ctrl</kbd>+scroll row height</span>
+                </div>
+            </section>
+        </div>
+        <div class="dialog-actions"><button class="btn primary">Done</button></div>
+    </form>
+</dialog>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
